@@ -511,7 +511,66 @@ function App() {
       return;
     }
 
-    // If custom label is set, construct a composite canvas
+    // If custom label is set and format is SVG, construct a composite SVG
+    if (downloadFormat === 'svg') {
+      const qrSvg = qrRef.current.querySelector('svg');
+      if (qrSvg) {
+        try {
+          const svgClone = qrSvg.cloneNode(true);
+          const currentWidth = parseInt(svgClone.getAttribute('width')) || 280;
+          const currentHeight = parseInt(svgClone.getAttribute('height')) || 280;
+          
+          const padding = 16;
+          const textHeight = 32;
+          
+          svgClone.setAttribute('width', (currentWidth + padding * 2).toString());
+          svgClone.setAttribute('height', (currentHeight + padding * 2 + textHeight).toString());
+          
+          // Add white background rect
+          const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          rect.setAttribute('width', '100%');
+          rect.setAttribute('height', '100%');
+          rect.setAttribute('fill', '#ffffff');
+          svgClone.insertBefore(rect, svgClone.firstChild);
+          
+          // Wrap original content in a <g> translated by padding
+          const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          group.setAttribute('transform', `translate(${padding}, ${padding})`);
+          
+          // Move other children (except the background rect we just added) to the group
+          const children = Array.from(svgClone.childNodes).slice(1);
+          children.forEach(child => group.appendChild(child));
+          svgClone.appendChild(group);
+          
+          // Add text node
+          const textNode = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          textNode.setAttribute('x', ((currentWidth + padding * 2) / 2).toString());
+          textNode.setAttribute('y', (currentHeight + padding + 24).toString());
+          textNode.setAttribute('fill', '#111827');
+          textNode.setAttribute('font-family', 'Outfit, Inter, sans-serif');
+          textNode.setAttribute('font-weight', 'bold');
+          textNode.setAttribute('font-size', '18');
+          textNode.setAttribute('text-anchor', 'middle');
+          textNode.textContent = qrName.trim();
+          svgClone.appendChild(textNode);
+          
+          const svgString = new XMLSerializer().serializeToString(svgClone);
+          const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+          const blobURL = (window.URL || window.webkitURL || window).createObjectURL(svgBlob);
+          const link = document.createElement('a');
+          link.download = `qrcadia-qr-${activeTab}.svg`;
+          link.href = blobURL;
+          link.click();
+          (window.URL || window.webkitURL || window).revokeObjectURL(blobURL);
+          showToast('QR Code with label downloaded as SVG!');
+          return;
+        } catch (err) {
+          console.error('Failed composite SVG download, falling back:', err);
+        }
+      }
+    }
+
+    // If custom label is set and format is raster (PNG/JPG/WebP), construct a composite canvas
     try {
       const qrSvgOrCanvas = qrRef.current.querySelector('svg') || qrRef.current.querySelector('canvas');
       if (!qrSvgOrCanvas) {
@@ -570,10 +629,15 @@ function App() {
       
       // Download
       const link = document.createElement('a');
-      link.download = `qrcadia-qr-${activeTab}.png`;
-      link.href = canvas.toDataURL('image/png');
+      const mimeType = downloadFormat === 'jpg' || downloadFormat === 'jpeg' ? 'image/jpeg' : 
+                       downloadFormat === 'webp' ? 'image/webp' : 'image/png';
+      const fileExt = downloadFormat === 'jpg' || downloadFormat === 'jpeg' ? 'jpg' : 
+                      downloadFormat === 'webp' ? 'webp' : 'png';
+                      
+      link.download = `qrcadia-qr-${activeTab}.${fileExt}`;
+      link.href = canvas.toDataURL(mimeType, 0.9);
       link.click();
-      showToast('QR Code with label downloaded!');
+      showToast(`QR Code with label downloaded as ${downloadFormat.toUpperCase()}!`);
     } catch (err) {
       console.error('Failed composite download, falling back:', err);
       qrInstanceRef.current.download({
@@ -758,6 +822,18 @@ function App() {
                     onChange={(e) => setUrl(e.target.value)}
                   />
                   <span className="upload-hint">Ensure links start with http:// or https://</span>
+
+                  <div className="upload-hint mt-2" style={{ 
+                    padding: '0.75rem', 
+                    borderRadius: 'var(--radius-md)', 
+                    background: 'rgba(0, 242, 254, 0.05)', 
+                    border: '1px dashed rgba(0, 242, 254, 0.25)',
+                    color: 'var(--text-primary)',
+                    fontSize: '0.8rem',
+                    lineHeight: '1.4'
+                  }}>
+                    🟢 <strong>Lifetime Validity:</strong> Direct link QR codes are static. They never expire and will work forever!
+                  </div>
                 </div>
               )}
 
@@ -842,6 +918,18 @@ function App() {
                       </div>
                     </div>
                   )}
+
+                  <div className="upload-hint mt-4" style={{ 
+                    padding: '0.75rem', 
+                    borderRadius: 'var(--radius-md)', 
+                    background: 'rgba(239, 68, 68, 0.08)', 
+                    border: '1px dashed rgba(239, 68, 68, 0.3)',
+                    color: '#ef4444',
+                    fontSize: '0.8rem',
+                    lineHeight: '1.4'
+                  }}>
+                    ⚠️ <strong>Lifetime Validity Note:</strong> Files uploaded here anonymously expire after 60 minutes. For permanent lifetime QR codes, upload your document to Google Drive, Dropbox, or OneDrive and paste the sharing link into the <strong>Link</strong> tab instead!
+                  </div>
                 </div>
               )}
 
@@ -1432,6 +1520,22 @@ function App() {
                 value={qrName}
                 onChange={(e) => setQrName(e.target.value)}
               />
+            </div>
+
+            {/* Download Format Select */}
+            <div className="input-group mt-4" style={{ width: '100%' }}>
+              <label className="input-label" htmlFor="download-format-select">Download Format</label>
+              <select 
+                id="download-format-select"
+                className="input-control" 
+                value={downloadFormat}
+                onChange={(e) => setDownloadFormat(e.target.value)}
+              >
+                <option value="png">PNG (Portable Network Graphics)</option>
+                <option value="jpg">JPG (Joint Photographic Group)</option>
+                <option value="svg">SVG (Scalable Vector Graphics)</option>
+                <option value="webp">WebP (Modern Web Image)</option>
+              </select>
             </div>
 
             {/* Copy and Download Buttons */}
