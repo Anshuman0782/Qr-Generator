@@ -481,17 +481,7 @@ function App() {
   const handleDownload = async () => {
     if (!qrInstanceRef.current) return;
     
-    // If no custom label is set, use the default download
-    if (!qrName.trim()) {
-      qrInstanceRef.current.download({
-        name: `qrcadia-qr-${activeTab}`,
-        extension: downloadFormat,
-      });
-      showToast(`QR Code downloaded as ${downloadFormat.toUpperCase()}`);
-      return;
-    }
-
-    // If custom label is set and format is SVG, construct a composite SVG
+    // If format is SVG, we can serialize and download the SVG from the DOM directly
     if (downloadFormat === 'svg') {
       const qrSvg = qrRef.current.querySelector('svg');
       if (qrSvg) {
@@ -500,39 +490,41 @@ function App() {
           const currentWidth = parseInt(svgClone.getAttribute('width')) || 280;
           const currentHeight = parseInt(svgClone.getAttribute('height')) || 280;
           
-          const padding = 16;
-          const textHeight = 32;
-          
-          svgClone.setAttribute('width', (currentWidth + padding * 2).toString());
-          svgClone.setAttribute('height', (currentHeight + padding * 2 + textHeight).toString());
-          
-          // Add white background rect
-          const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-          rect.setAttribute('width', '100%');
-          rect.setAttribute('height', '100%');
-          rect.setAttribute('fill', '#ffffff');
-          svgClone.insertBefore(rect, svgClone.firstChild);
-          
-          // Wrap original content in a <g> translated by padding
-          const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-          group.setAttribute('transform', `translate(${padding}, ${padding})`);
-          
-          // Move other children (except the background rect we just added) to the group
-          const children = Array.from(svgClone.childNodes).slice(1);
-          children.forEach(child => group.appendChild(child));
-          svgClone.appendChild(group);
-          
-          // Add text node
-          const textNode = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-          textNode.setAttribute('x', ((currentWidth + padding * 2) / 2).toString());
-          textNode.setAttribute('y', (currentHeight + padding + 24).toString());
-          textNode.setAttribute('fill', '#111827');
-          textNode.setAttribute('font-family', 'Outfit, Inter, sans-serif');
-          textNode.setAttribute('font-weight', 'bold');
-          textNode.setAttribute('font-size', '18');
-          textNode.setAttribute('text-anchor', 'middle');
-          textNode.textContent = qrName.trim();
-          svgClone.appendChild(textNode);
+          if (qrName.trim()) {
+            const padding = 16;
+            const textHeight = 32;
+            
+            svgClone.setAttribute('width', (currentWidth + padding * 2).toString());
+            svgClone.setAttribute('height', (currentHeight + padding * 2 + textHeight).toString());
+            
+            // Add white background rect
+            const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            rect.setAttribute('width', '100%');
+            rect.setAttribute('height', '100%');
+            rect.setAttribute('fill', '#ffffff');
+            svgClone.insertBefore(rect, svgClone.firstChild);
+            
+            // Wrap original content in a <g> translated by padding
+            const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            group.setAttribute('transform', `translate(${padding}, ${padding})`);
+            
+            // Move other children (except the background rect we just added) to the group
+            const children = Array.from(svgClone.childNodes).slice(1);
+            children.forEach(child => group.appendChild(child));
+            svgClone.appendChild(group);
+            
+            // Add text node
+            const textNode = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            textNode.setAttribute('x', ((currentWidth + padding * 2) / 2).toString());
+            textNode.setAttribute('y', (currentHeight + padding + 24).toString());
+            textNode.setAttribute('fill', '#111827');
+            textNode.setAttribute('font-family', 'Outfit, Inter, sans-serif');
+            textNode.setAttribute('font-weight', 'bold');
+            textNode.setAttribute('font-size', '18');
+            textNode.setAttribute('text-anchor', 'middle');
+            textNode.textContent = qrName.trim();
+            svgClone.appendChild(textNode);
+          }
           
           const svgString = new XMLSerializer().serializeToString(svgClone);
           const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
@@ -542,7 +534,7 @@ function App() {
           link.href = blobURL;
           link.click();
           (window.URL || window.webkitURL || window).revokeObjectURL(blobURL);
-          showToast('QR Code with label downloaded as SVG!');
+          showToast('QR Code downloaded as SVG!');
           return;
         } catch (err) {
           console.error('Failed composite SVG download, falling back:', err);
@@ -550,14 +542,11 @@ function App() {
       }
     }
 
-    // If custom label is set and format is raster (PNG/JPG/WebP), construct a composite canvas
+    // For raster formats (PNG/JPG/WebP), we always construct a canvas from the DOM elements directly
     try {
       const qrSvgOrCanvas = qrRef.current.querySelector('svg') || qrRef.current.querySelector('canvas');
       if (!qrSvgOrCanvas) {
-        qrInstanceRef.current.download({
-          name: `qrcadia-qr-${activeTab}`,
-          extension: downloadFormat,
-        });
+        showToast('QR Code is generating, please wait.');
         return;
       }
 
@@ -566,8 +555,8 @@ function App() {
       
       const qrWidth = 280;
       const qrHeight = 280;
-      const padding = 16;
-      const textHeight = 32;
+      const padding = qrName.trim() ? 16 : 0;
+      const textHeight = qrName.trim() ? 32 : 0;
       
       canvas.width = qrWidth + padding * 2;
       canvas.height = qrHeight + padding * 2 + textHeight;
@@ -602,10 +591,12 @@ function App() {
       await drawQR();
       
       // Draw name label centered at the bottom
-      ctx.fillStyle = '#111827';
-      ctx.font = 'bold 18px Outfit, Inter, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(qrName.trim(), canvas.width / 2, qrHeight + padding + 24);
+      if (qrName.trim()) {
+        ctx.fillStyle = '#111827';
+        ctx.font = 'bold 18px Outfit, Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(qrName.trim(), canvas.width / 2, qrHeight + padding + 24);
+      }
       
       // Download
       const link = document.createElement('a');
@@ -617,9 +608,9 @@ function App() {
       link.download = `qrcadia-qr-${activeTab}.${fileExt}`;
       link.href = canvas.toDataURL(mimeType, 0.9);
       link.click();
-      showToast(`QR Code with label downloaded as ${downloadFormat.toUpperCase()}!`);
+      showToast(`QR Code downloaded as ${downloadFormat.toUpperCase()}!`);
     } catch (err) {
-      console.error('Failed composite download, falling back:', err);
+      console.error('Failed canvas download, falling back:', err);
       qrInstanceRef.current.download({
         name: `qrcadia-qr-${activeTab}`,
         extension: downloadFormat,
