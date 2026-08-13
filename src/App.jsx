@@ -337,8 +337,14 @@ function App() {
         break;
       case 'file':
         if (uploadedUrl) {
-          const directUrl = uploadedUrl.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
-          setData(fileUrlType === 'direct' ? directUrl : uploadedUrl);
+          // URL-encode the filename to prevent QR scanners from truncating on special characters like ( )
+          const urlParts = uploadedUrl.split('/');
+          const filename = urlParts.pop();
+          const encodedFilename = encodeURIComponent(filename);
+          const cleanUploadedUrl = [...urlParts, encodedFilename].join('/');
+          
+          const directUrl = cleanUploadedUrl.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
+          setData(fileUrlType === 'direct' ? directUrl : cleanUploadedUrl);
         } else {
           setData(' ');
         }
