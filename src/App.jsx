@@ -259,36 +259,8 @@ function App() {
     }
   };
 
-  // Initialize QR Code Styling instance
+  // Initialize and update QR Code Styling instance dynamically
   useEffect(() => {
-    qrInstanceRef.current = new QRCodeStyling({
-      width: 280,
-      height: 280,
-      type: 'svg',
-      data: data,
-      dotsOptions: {
-        color: dotsColor,
-        type: dotsType,
-      },
-      backgroundOptions: {
-        color: bgColor,
-      },
-      imageOptions: {
-        crossOrigin: 'anonymous',
-        margin: logoMargin,
-      }
-    });
-
-    if (qrRef.current) {
-      qrRef.current.innerHTML = '';
-      qrInstanceRef.current.append(qrRef.current);
-    }
-  }, []);
-
-  // Update QR Code whenever data or visual styles change
-  useEffect(() => {
-    if (!qrInstanceRef.current) return;
-
     // Get current logo URL based on preset or custom upload
     let logoUrl = '';
     if (logoPreset === 'custom') {
@@ -316,7 +288,10 @@ function App() {
       dotsOptions.color = dotsColor;
     }
 
-    qrInstanceRef.current.update({
+    qrInstanceRef.current = new QRCodeStyling({
+      width: 280,
+      height: 280,
+      type: 'svg',
       data: data || ' ',
       dotsOptions,
       backgroundOptions: {
@@ -340,6 +315,11 @@ function App() {
         imageSizeFactor: logoSize,
       }
     });
+
+    if (qrRef.current) {
+      qrRef.current.innerHTML = '';
+      qrInstanceRef.current.append(qrRef.current);
+    }
   }, [
     data, dotsType, dotsColor, dotsColor2, dotsGradient, gradientAngle,
     bgColor, eyeSquareType, eyeSquareColor, eyeDotType, eyeDotColor,
