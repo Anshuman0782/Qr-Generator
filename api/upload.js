@@ -1,49 +1,71 @@
-// Serverless / Vite middleware handler for permanent image hosting via catbox.moe
-// Accepts JSON { dataUrl, filename } and returns { url } without browser CORS restrictions.
+// Serverless / Vite middleware handler for permanent HD image hosting
+// Primary: api.pixhost.to (works reliably from Vercel AWS & localhost); Fallback: catbox.moe
+
+import { sendJson, readJsonBody } from './_utils.js';
 
 const MIME_TO_EXT = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
   'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/svg+xml': 'svg'
+  'image/gif': 'gif'
 };
 
-function sendJson(res, statusCode, payload) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json');
-  res.end(JSON.stringify(payload));
+async function uploadToPixhost(bytes, mimeType, fileName) {
+  const formData = new FormData();
+  formData.append('img', new Blob([bytes], { type: mimeType }), fileName);
+  formData.append('content_type', '0');
+  formData.append('max_th_size', '420');
+
+  const res = await fetch('https://api.pixhost.to/images', {
+    method: 'POST',
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QRGenerator/1.0)' },
+    body: formData,
+    signal: AbortSignal.timeout(5500)
+  });
+
+  if (!res.ok) throw new Error(`Pixhost HTTP ${res.status}`);
+  const data = await res.json();
+
+  if (data?.th_url && typeof data.th_url === 'string') {
+    const derived = data.th_url.replace(/^https:\/\/t(\d+)\.pixhost\.to\/thumbs\//, 'https://img$1.pixhost.to/images/');
+    if (derived.includes('/images/')) {
+      return derived;
+    }
+  }
+
+  if (data?.show_url) {
+    const htmlRes = await fetch(data.show_url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QRGenerator/1.0)' },
+      signal: AbortSignal.timeout(3500)
+    });
+    if (htmlRes.ok) {
+      const html = await htmlRes.text();
+      const match = html.match(/https:\/\/img\d+\.pixhost\.to\/images\/[^"'\s<>]+/);
+      if (match) return match[0];
+    }
+  }
+
+  throw new Error('Pixhost missing image URL');
 }
 
-async function readJsonBody(req) {
-  if (req.body && typeof req.body === 'object') {
-    return req.body;
-  }
-  if (typeof req.body === 'string') {
-    return JSON.parse(req.body);
-  }
-  const chunks = [];
-  let totalBytes = 0;
-  const maxBytes = 2 * 1024 * 1024; // 2MB limit for compressed logos/avatars
+async function uploadToCatbox(bytes, mimeType, fileName) {
+  const formData = new FormData();
+  formData.append('reqtype', 'fileupload');
+  formData.append('fileToUpload', new Blob([bytes], { type: mimeType }), fileName);
 
-  for await (const chunk of req) {
-    totalBytes += chunk.length;
-    if (totalBytes > maxBytes) {
-      throw new Error('Payload too large');
-    }
-    chunks.push(chunk);
-  }
+  const res = await fetch('https://catbox.moe/user/api.php', {
+    method: 'POST',
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QRGenerator/1.0)' },
+    body: formData,
+    signal: AbortSignal.timeout(3500)
+  });
 
-  const raw = new TextDecoder().decode(
-    chunks.reduce((acc, chunk) => {
-      const next = new Uint8Array(acc.length + chunk.length);
-      next.set(acc, 0);
-      next.set(chunk, acc.length);
-      return next;
-    }, new Uint8Array(0))
-  );
-  return raw ? JSON.parse(raw) : {};
+  const text = (await res.text()).trim();
+  if (!res.ok || !text.startsWith('https://')) {
+    throw new Error('Catbox upload rejected');
+  }
+  return text;
 }
 
 export default async function uploadHandler(req, res) {
@@ -78,32 +100,19 @@ export default async function uploadHandler(req, res) {
       bytes[i] = binaryStr.charCodeAt(i);
     }
 
-    const safeBase = String(body?.filename || 'logo')
-      .replace(/\.[^.]+$/, '')
-      .replace(/[^a-zA-Z0-9_-]/g, '')
-      .slice(0, 24) || 'logo';
+    const fileName = `a.${ext}`;
 
-    const formData = new FormData();
-    formData.append('reqtype', 'fileupload');
-    formData.append('fileToUpload', new Blob([bytes], { type: mimeType }), `${safeBase}.${ext}`);
-
-    const upstream = await fetch('https://catbox.moe/user/api.php', {
-      method: 'POST',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; QRGenerator/1.0)'
-      },
-      body: formData,
-      signal: AbortSignal.timeout(4500)
-    });
-
-    const text = (await upstream.text()).trim();
-    if (!upstream.ok || !text.startsWith('https://')) {
-      sendJson(res, 502, { error: 'Upstream image host rejected upload' });
+    try {
+      const url = await uploadToPixhost(bytes, mimeType, fileName);
+      sendJson(res, 200, { url });
       return;
+    } catch {
+      // Fallback to catbox.moe
     }
 
-    sendJson(res, 200, { url: text });
+    const fallbackUrl = await uploadToCatbox(bytes, mimeType, fileName);
+    sendJson(res, 200, { url: fallbackUrl });
   } catch (err) {
-    sendJson(res, 500, { error: err?.message || 'Upload failed' });
+    sendJson(res, 502, { error: err?.message || 'Upload failed' });
   }
 }

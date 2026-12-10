@@ -9,7 +9,7 @@ import {
 import { SOCIAL_PRESETS, SocialIcon, SafeAvatar } from './components/SocialIcons';
 import { BioMobilePreview } from './components/BioMobilePreview';
 import { BioLandingView } from './components/BioLandingView';
-import { compressImage, compressInlineFallback, uploadImageToCloud, decodeBioFromSearch, generateBioUrl } from './utils/bioHelper';
+import { compressImage, compressInlineFallback, uploadImageToCloud, getCachedShortUrl, shortenBioUrl, decodeBioFromSearch, generateBioUrl } from './utils/bioHelper';
 
 // Banner Color Theme Presets
 const BANNER_COLOR_PRESETS = [
@@ -258,20 +258,14 @@ function App() {
     const targetId = bioLinks[index]?.id;
     setUploadingLinkId(targetId || index);
     try {
-      const [previewUrl, compactInline] = await Promise.all([
-        compressImage(file, 180, 0.85, 'image/png'),
-        compressInlineFallback(file, 950)
-      ]);
-      const immediateIcon = compactInline || previewUrl;
-      if (immediateIcon) {
+      const previewUrl = await compressImage(file, 256, 0.9, 'image/webp');
+      if (previewUrl) {
         setBioLinks(prev => prev.map((item, idx) =>
           (targetId ? item.id === targetId : idx === index)
-            ? { ...item, icon: 'custom', customIcon: immediateIcon }
+            ? { ...item, icon: 'custom', customIcon: previewUrl }
             : item
         ));
-      }
 
-      if (previewUrl) {
         const cloudUrl = await uploadImageToCloud(previewUrl, file.name);
         if (cloudUrl) {
           setBioLinks(prev => prev.map((item, idx) =>
@@ -279,9 +273,17 @@ function App() {
               ? { ...item, icon: 'custom', customIcon: cloudUrl }
               : item
           ));
-          showToast('Custom logo uploaded & ready for all devices!');
-        } else if (compactInline) {
-          showToast('Custom logo ready for mobile QR scanning!');
+          showToast('HD custom logo uploaded & ready!');
+        } else {
+          const compactInline = await compressInlineFallback(file, 950);
+          if (compactInline) {
+            setBioLinks(prev => prev.map((item, idx) =>
+              (targetId ? item.id === targetId : idx === index)
+                ? { ...item, icon: 'custom', customIcon: compactInline }
+                : item
+            ));
+          }
+          showToast('Logo optimized for offline QR sharing!');
         }
       }
     } catch (err) {
@@ -315,22 +317,20 @@ function App() {
     if (!file) return;
     setUploadingAvatar(true);
     try {
-      const [previewUrl, compactInline] = await Promise.all([
-        compressImage(file, 180, 0.85, 'image/png'),
-        compressInlineFallback(file, 1300)
-      ]);
-      const immediateAvatar = compactInline || previewUrl;
-      if (immediateAvatar) {
-        setBioAvatar(immediateAvatar);
-      }
-
+      const previewUrl = await compressImage(file, 400, 0.9, 'image/webp');
       if (previewUrl) {
+        setBioAvatar(previewUrl);
+
         const cloudUrl = await uploadImageToCloud(previewUrl, file.name);
         if (cloudUrl) {
           setBioAvatar(cloudUrl);
-          showToast('Profile image uploaded & ready for all devices!');
-        } else if (compactInline) {
-          showToast('Profile image ready for mobile QR scanning!');
+          showToast('HD profile image ready for all devices!');
+        } else {
+          const compactInline = await compressInlineFallback(file, 1300);
+          if (compactInline) {
+            setBioAvatar(compactInline);
+          }
+          showToast('Profile image optimized for offline QR sharing!');
         }
       }
     } catch (err) {
@@ -343,25 +343,38 @@ function App() {
 
   // Auto-optimize any oversized local data:image stored from earlier versions so it fits inside QR scans
   useEffect(() => {
-    if (bioAvatar && bioAvatar.startsWith('data:') && bioAvatar.length > 1450) {
-      compressInlineFallback(bioAvatar, 1300).then((compact) => {
-        if (compact && compact !== bioAvatar && compact.length < bioAvatar.length) {
-          setBioAvatar(compact);
+    if (!uploadingAvatar && bioAvatar && bioAvatar.startsWith('data:') && bioAvatar.length > 1450) {
+      uploadImageToCloud(bioAvatar, 'avatar.webp').then((cloudUrl) => {
+        if (cloudUrl) {
+          setBioAvatar(cloudUrl);
+          return;
         }
+        return compressInlineFallback(bioAvatar, 1300).then((compact) => {
+          if (compact && compact !== bioAvatar && compact.length < bioAvatar.length) {
+            setBioAvatar(compact);
+          }
+        });
       }).catch(() => {});
     }
-  }, [bioAvatar]);
+  }, [bioAvatar, uploadingAvatar]);
 
   useEffect(() => {
+    if (uploadingLinkId) return;
     const oversized = bioLinks.find(l => l.customIcon && l.customIcon.startsWith('data:') && l.customIcon.length > 1200);
     if (oversized) {
-      compressInlineFallback(oversized.customIcon, 950).then((compact) => {
-        if (compact && compact !== oversized.customIcon && compact.length < oversized.customIcon.length) {
-          setBioLinks(prev => prev.map(l => l.id === oversized.id ? { ...l, customIcon: compact } : l));
+      uploadImageToCloud(oversized.customIcon, 'logo.webp').then((cloudUrl) => {
+        if (cloudUrl) {
+          setBioLinks(prev => prev.map(l => l.id === oversized.id ? { ...l, customIcon: cloudUrl } : l));
+          return;
         }
+        return compressInlineFallback(oversized.customIcon, 950).then((compact) => {
+          if (compact && compact !== oversized.customIcon && compact.length < oversized.customIcon.length) {
+            setBioLinks(prev => prev.map(l => l.id === oversized.id ? { ...l, customIcon: compact } : l));
+          }
+        });
       }).catch(() => {});
     }
-  }, [bioLinks]);
+  }, [bioLinks, uploadingLinkId]);
 
   const handleResetAvatar = () => {
     setBioAvatar('');
@@ -589,6 +602,9 @@ function App() {
 
   // Sync Input changes with main Data state depending on Active Tab
   useEffect(() => {
+    let cancelled = false;
+    let shortenTimer = null;
+
     switch (activeTab) {
       case 'multi-link': {
         const fullBioUrl = generateBioUrl({
@@ -598,7 +614,22 @@ function App() {
           avatar: bioAvatar,
           links: bioLinks
         }, scanBaseUrl);
-        setData(fullBioUrl);
+
+        const cachedShort = getCachedShortUrl(fullBioUrl);
+        if (cachedShort) {
+          setData(cachedShort);
+        } else {
+          setData(fullBioUrl);
+          if (!uploadingAvatar && !uploadingLinkId && fullBioUrl && fullBioUrl.length > 120) {
+            shortenTimer = setTimeout(() => {
+              shortenBioUrl(fullBioUrl).then((shortUrl) => {
+                if (!cancelled && shortUrl) {
+                  setData(shortUrl);
+                }
+              });
+            }, 650);
+          }
+        }
         break;
       }
       case 'link':
@@ -668,12 +699,18 @@ function App() {
       default:
         setData(' ');
     }
+
+    return () => {
+      cancelled = true;
+      if (shortenTimer) clearTimeout(shortenTimer);
+    };
   }, [
     activeTab, url, text, uploadedUrl, fileUrlType, wifiSsid, wifiPassword,
     wifiSecurity, wifiHidden, contactName, contactPhone, contactEmail,
     contactOrg, contactTitle, contactUrl, commType, emailTo, emailSubject,
     emailBody, smsPhone, smsMessage, waPhone, waMessage,
-    bioTitle, bioSubtitle, bioBannerColor, bioAvatar, bioLinks, scanBaseUrl
+    bioTitle, bioSubtitle, bioBannerColor, bioAvatar, bioLinks, scanBaseUrl,
+    uploadingAvatar, uploadingLinkId
   ]);
 
   // File Upload to tmpfiles.org
@@ -1194,8 +1231,12 @@ function App() {
                         </div>
                         <span className="upload-hint">
                           {uploadingAvatar
-                            ? 'Uploading image so it opens on all scanned devices...'
-                            : 'Upload any profile photo or logo. Synced for mobile QR scanning.'}
+                            ? 'Uploading HD image for mobile QR scanning...'
+                            : bioAvatar.startsWith('https://')
+                              ? '🟢 HD Cloud Image ready — sharp on all devices!'
+                              : bioAvatar.startsWith('data:')
+                                ? '⚠️ Local fallback preview — re-upload once online for HD quality.'
+                                : 'Upload any profile photo or logo (400px HD).'}
                         </span>
                       </div>
                     </div>

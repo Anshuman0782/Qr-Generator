@@ -43,7 +43,7 @@ export const readFileAsDataUrl = (file) => {
   });
 };
 
-export const compressImage = async (file, maxSize = 180, quality = 0.85, outputType = 'image/png') => {
+export const compressImage = async (file, maxSize = 400, quality = 0.9, outputType = 'image/webp') => {
   if (!file) return '';
   const sourceDataUrl = await readFileAsDataUrl(file);
   return compressDataUrl(sourceDataUrl, maxSize, quality, outputType);
@@ -86,15 +86,15 @@ export const compressInlineFallback = async (fileOrDataUrl, maxDataUrlLen = 1350
   return smallest;
 };
 
-// Uploads image through same-origin /api/upload with a fast timeout so it never stalls the UI
-export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.png') => {
+// Uploads HD image through same-origin /api/upload (pixhost.to primary, catbox.moe fallback)
+export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.webp') => {
   if (!fileOrDataUrl) return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const timer = setTimeout(() => controller.abort(), 8500);
   try {
     const dataUrl = typeof fileOrDataUrl === 'string'
       ? fileOrDataUrl
-      : await compressImage(fileOrDataUrl, 180, 0.85, 'image/png');
+      : await compressImage(fileOrDataUrl, 400, 0.9, 'image/webp');
 
     if (!dataUrl) return null;
 
@@ -117,6 +117,64 @@ export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.png') =
   return null;
 };
 
+const shortUrlMemoryCache = new Map();
+
+export const getCachedShortUrl = (longUrl) => {
+  if (!longUrl) return '';
+  if (shortUrlMemoryCache.has(longUrl)) return shortUrlMemoryCache.get(longUrl);
+  try {
+    const raw = localStorage.getItem('qrcadia_short_urls');
+    if (raw) {
+      const map = JSON.parse(raw);
+      if (map && typeof map[longUrl] === 'string') {
+        shortUrlMemoryCache.set(longUrl, map[longUrl]);
+        return map[longUrl];
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return '';
+};
+
+export const shortenBioUrl = async (longUrl) => {
+  if (!longUrl) return null;
+  const cached = getCachedShortUrl(longUrl);
+  if (cached) return cached;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch('/api/shorten', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: longUrl }),
+      signal: controller.signal
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.shortUrl && typeof data.shortUrl === 'string' && data.shortUrl.startsWith('https://')) {
+      shortUrlMemoryCache.set(longUrl, data.shortUrl);
+      try {
+        const raw = localStorage.getItem('qrcadia_short_urls');
+        const map = raw ? JSON.parse(raw) : {};
+        const keys = Object.keys(map);
+        if (keys.length > 25) delete map[keys[0]];
+        map[longUrl] = data.shortUrl;
+        localStorage.setItem('qrcadia_short_urls', JSON.stringify(map));
+      } catch {
+        // Ignore storage errors
+      }
+      return data.shortUrl;
+    }
+  } catch {
+    // Ignore shortening error
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+};
+
 const stripProtocol = (url) => {
   if (!url) return '';
   return url.replace(/^https?:\/\//i, '');
@@ -126,6 +184,30 @@ const restoreProtocol = (url) => {
   if (!url) return '';
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)) return url;
   return `https://${url}`;
+};
+
+const stripImageUrl = (url) => {
+  if (!url) return '';
+  const ph = url.match(/^https:\/\/img(\d+)\.pixhost\.to\/images\/(.+)$/i);
+  if (ph) return `ph:${ph[1]}/${ph[2]}`;
+  const cb = url.match(/^https:\/\/files\.catbox\.moe\/(.+)$/i);
+  if (cb) return `cb:${cb[1]}`;
+  return stripProtocol(url);
+};
+
+const restoreImageUrl = (val) => {
+  if (!val) return '';
+  if (val.startsWith('ph:')) {
+    const rest = val.slice(3);
+    const slashIdx = rest.indexOf('/');
+    if (slashIdx > 0) {
+      return `https://img${rest.slice(0, slashIdx)}.pixhost.to/images/${rest.slice(slashIdx + 1)}`;
+    }
+  }
+  if (val.startsWith('cb:')) {
+    return `https://files.catbox.moe/${val.slice(3)}`;
+  }
+  return restoreProtocol(val);
 };
 
 const toUrlSafeBase64 = (b64) => b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -174,7 +256,7 @@ export const encodeBioData = (data) => {
 
     const rawAvatar = data.avatar ? data.avatar.trim() : '';
     if (rawAvatar && !rawAvatar.startsWith('data:')) {
-      compact.a = stripProtocol(rawAvatar);
+      compact.a = stripImageUrl(rawAvatar);
     }
 
     const rawLinks = Array.isArray(data.links) ? data.links : [];
@@ -193,7 +275,7 @@ export const encodeBioData = (data) => {
         }
         const rawCustom = l.customIcon ? l.customIcon.trim() : '';
         if (rawCustom && !rawCustom.startsWith('data:')) {
-          item.c = stripProtocol(rawCustom);
+          item.c = stripImageUrl(rawCustom);
         }
         return item;
       });
@@ -230,7 +312,7 @@ export const decodeBioData = (encodedStr) => {
         title: Object.prototype.hasOwnProperty.call(compact, 't') ? compact.t : 'My Links',
         subtitle: compact.s || '',
         bannerColor: compact.b || '#3866d1',
-        avatar: restoreProtocol(compact.a || ''),
+        avatar: restoreImageUrl(compact.a || ''),
         links: (compact.l || []).map((link, idx) => {
           const icon = link.i || 'web';
           const title = link.t || (icon.charAt(0).toUpperCase() + icon.slice(1));
@@ -239,7 +321,7 @@ export const decodeBioData = (encodedStr) => {
             icon,
             title,
             url: restoreProtocol(link.u || ''),
-            customIcon: restoreProtocol(link.c || '')
+            customIcon: restoreImageUrl(link.c || '')
           };
         })
       };
