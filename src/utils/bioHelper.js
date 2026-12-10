@@ -1,59 +1,96 @@
 // Helper functions for Multi-Link Bio page data handling, compression, and encoding
 
-export const compressImage = (file, maxSize = 180, quality = 0.85, outputType = 'image/png') => {
+export const compressDataUrl = (sourceDataUrl, maxSize = 180, quality = 0.85, outputType = 'image/png') => {
+  return new Promise((resolve, reject) => {
+    if (!sourceDataUrl) return resolve('');
+    const img = new Image();
+    img.onerror = reject;
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      let width = img.width || maxSize;
+      let height = img.height || maxSize;
+
+      if (width > height) {
+        if (width > maxSize) {
+          height = Math.max(1, Math.round((height * maxSize) / width));
+          width = maxSize;
+        }
+      } else {
+        if (height > maxSize) {
+          width = Math.max(1, Math.round((width * maxSize) / height));
+          height = maxSize;
+        }
+      }
+
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL(outputType, quality));
+    };
+    img.src = sourceDataUrl;
+  });
+};
+
+export const readFileAsDataUrl = (file) => {
   return new Promise((resolve, reject) => {
     if (!file) return resolve('');
     const reader = new FileReader();
     reader.onerror = reject;
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onerror = reject;
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width || maxSize;
-        let height = img.height || maxSize;
-
-        if (width > height) {
-          if (width > maxSize) {
-            height = Math.max(1, Math.round((height * maxSize) / width));
-            width = maxSize;
-          }
-        } else {
-          if (height > maxSize) {
-            width = Math.max(1, Math.round((width * maxSize) / height));
-            height = maxSize;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.clearRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL(outputType, quality));
-      };
-      img.src = e.target.result;
-    };
+    reader.onload = (e) => resolve(e.target?.result ? String(e.target.result) : '');
     reader.readAsDataURL(file);
   });
 };
 
-// Produces an ultra-compact inline data URL fallback when cloud upload is unavailable
-export const compressInlineFallback = async (file) => {
+export const compressImage = async (file, maxSize = 180, quality = 0.85, outputType = 'image/png') => {
   if (!file) return '';
-  let result = await compressImage(file, 40, 0.55, 'image/webp');
-  if (!result || !result.startsWith('data:image/webp')) {
-    result = await compressImage(file, 36, 0.5, 'image/jpeg');
-  }
-  if (result.length > 900) {
-    result = await compressImage(file, 28, 0.45, 'image/webp');
-  }
-  return result.length <= 1200 ? result : '';
+  const sourceDataUrl = await readFileAsDataUrl(file);
+  return compressDataUrl(sourceDataUrl, maxSize, quality, outputType);
 };
 
-// Uploads image through same-origin /api/upload (permanent catbox.moe host without CORS issues)
+// Adaptively compresses any image (photo or logo) to fit cleanly inside a QR code URL as an inline fallback
+export const compressInlineFallback = async (fileOrDataUrl, maxDataUrlLen = 1350) => {
+  if (!fileOrDataUrl) return '';
+  const sourceDataUrl = typeof fileOrDataUrl === 'string'
+    ? fileOrDataUrl
+    : await readFileAsDataUrl(fileOrDataUrl);
+
+  if (!sourceDataUrl) return '';
+
+  const steps = [
+    [56, 0.58, 'image/webp'],
+    [48, 0.50, 'image/webp'],
+    [40, 0.45, 'image/webp'],
+    [36, 0.40, 'image/webp'],
+    [32, 0.35, 'image/jpeg'],
+    [28, 0.30, 'image/jpeg'],
+    [24, 0.28, 'image/jpeg']
+  ];
+
+  let smallest = '';
+  for (const [size, quality, mime] of steps) {
+    try {
+      const candidate = await compressDataUrl(sourceDataUrl, size, quality, mime);
+      if (!candidate) continue;
+      if (!smallest || candidate.length < smallest.length) {
+        smallest = candidate;
+      }
+      if (candidate.length <= maxDataUrlLen) {
+        return candidate;
+      }
+    } catch {
+      // Try next step
+    }
+  }
+  return smallest;
+};
+
+// Uploads image through same-origin /api/upload with a fast timeout so it never stalls the UI
 export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.png') => {
   if (!fileOrDataUrl) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
     const dataUrl = typeof fileOrDataUrl === 'string'
       ? fileOrDataUrl
@@ -65,6 +102,7 @@ export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.png') =
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ dataUrl, filename }),
+      signal: controller.signal
     });
     if (!response.ok) return null;
     const result = await response.json();
@@ -72,7 +110,9 @@ export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.png') =
       return result.url;
     }
   } catch {
-    // If offline or upload fails, caller handles compact fallback
+    // If offline, blocked, or timeout, caller keeps inline fallback
+  } finally {
+    clearTimeout(timer);
   }
   return null;
 };
@@ -88,13 +128,33 @@ const restoreProtocol = (url) => {
   return `https://${url}`;
 };
 
+const toUrlSafeBase64 = (b64) => b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+const fromUrlSafeBase64 = (uB64) => {
+  let b64 = uB64.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  return b64;
+};
+
+const splitInlineImage = (dataUrl) => {
+  if (!dataUrl || !dataUrl.startsWith('data:')) return null;
+  const match = dataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (!match) return null;
+  const sub = match[1].toLowerCase();
+  const code = sub === 'webp' ? 'w' : sub === 'png' ? 'p' : 'j';
+  return { code, payload: toUrlSafeBase64(match[2]) };
+};
+
+const joinInlineImage = (code, payload) => {
+  if (!payload) return '';
+  const mime = code === 'w' ? 'image/webp' : code === 'p' ? 'image/png' : 'image/jpeg';
+  return `data:${mime};base64,${fromUrlSafeBase64(payload)}`;
+};
+
 const encodeCompactObj = (compact) => {
   const jsonStr = JSON.stringify(compact);
   const utf8Bytes = unescape(encodeURIComponent(jsonStr));
-  return btoa(utf8Bytes)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
+  return toUrlSafeBase64(btoa(utf8Bytes));
 };
 
 export const encodeBioData = (data) => {
@@ -139,32 +199,6 @@ export const encodeBioData = (data) => {
       });
     }
 
-    // If any image only exists as a compact data: URI (offline fallback), include it only if QR length stays safe
-    const MAX_ENCODED_LEN = 1750;
-    if (rawAvatar && rawAvatar.startsWith('data:') && rawAvatar.length <= 1200) {
-      const candidate = { ...compact, a: rawAvatar };
-      if (encodeCompactObj(candidate).length <= MAX_ENCODED_LEN) {
-        compact.a = rawAvatar;
-      }
-    }
-
-    if (validLinks.length > 0 && Array.isArray(compact.l)) {
-      validLinks.forEach((l, idx) => {
-        const rawCustom = l.customIcon ? l.customIcon.trim() : '';
-        if (rawCustom && rawCustom.startsWith('data:') && rawCustom.length <= 1200) {
-          const prevC = compact.l[idx].c;
-          compact.l[idx].c = rawCustom;
-          if (encodeCompactObj(compact).length > MAX_ENCODED_LEN) {
-            if (prevC !== undefined) {
-              compact.l[idx].c = prevC;
-            } else {
-              delete compact.l[idx].c;
-            }
-          }
-        }
-      });
-    }
-
     return encodeCompactObj(compact);
   } catch (err) {
     console.error('Error encoding bio data:', err);
@@ -175,10 +209,7 @@ export const encodeBioData = (data) => {
 export const decodeBioData = (encodedStr) => {
   if (!encodedStr) return null;
   try {
-    let base64 = encodedStr.replace(/-/g, '+').replace(/_/g, '/');
-    while (base64.length % 4) {
-      base64 += '=';
-    }
+    const base64 = fromUrlSafeBase64(encodedStr);
 
     let jsonStr = '';
     try {
@@ -189,7 +220,6 @@ export const decodeBioData = (encodedStr) => {
         jsonStr = decodeURIComponent(binaryStr);
       }
     } catch {
-      // Fallback for legacy decodeURIComponent(atob(...))
       jsonStr = decodeURIComponent(atob(encodedStr));
     }
 
@@ -222,8 +252,47 @@ export const decodeBioData = (encodedStr) => {
   }
 };
 
+export const decodeBioFromSearch = (searchStr) => {
+  if (!searchStr) return null;
+  try {
+    const params = new URLSearchParams(searchStr);
+    const bioParam = params.get('bio');
+    if (!bioParam) return null;
+
+    const decoded = decodeBioData(bioParam);
+    if (!decoded) return null;
+
+    // Restore single-encoded inline avatar (&aw=, &aj=, &ap=) if present
+    for (const code of ['w', 'j', 'p']) {
+      const val = params.get(`a${code}`);
+      if (val) {
+        decoded.avatar = joinInlineImage(code, val);
+        break;
+      }
+    }
+
+    // Restore single-encoded inline link logos (&lw0=, &lj0=, &lp0=, ...) if present
+    if (Array.isArray(decoded.links)) {
+      decoded.links = decoded.links.map((link, idx) => {
+        for (const code of ['w', 'j', 'p']) {
+          const val = params.get(`l${code}${idx}`);
+          if (val) {
+            return { ...link, customIcon: joinInlineImage(code, val) };
+          }
+        }
+        return link;
+      });
+    }
+
+    return decoded;
+  } catch (err) {
+    console.error('Error decoding bio search params:', err);
+    return null;
+  }
+};
+
 // Generates the full shareable URL to view the landing page
-// If customBaseUrl is provided or running on localhost, uses the live public domain so mobile scanners work worldwide
+// Encodes inline images as single-base64 query params (&aw= / &lw0=) to avoid +33% double-base64 bloat
 export const generateBioUrl = (bioData, customBaseUrl) => {
   const encoded = encodeBioData(bioData);
   if (!encoded) return '';
@@ -237,5 +306,29 @@ export const generateBioUrl = (bioData, customBaseUrl) => {
     }
   }
   base = base.replace(/\/+$/, '');
-  return `${base}/?bio=${encoded}`;
+
+  let fullUrl = `${base}/?bio=${encoded}`;
+  const MAX_QR_URL_LEN = 1950;
+
+  const inlineAvatar = splitInlineImage(bioData?.avatar?.trim());
+  if (inlineAvatar) {
+    const param = `&a${inlineAvatar.code}=${inlineAvatar.payload}`;
+    if (fullUrl.length + param.length <= MAX_QR_URL_LEN) {
+      fullUrl += param;
+    }
+  }
+
+  const rawLinks = Array.isArray(bioData?.links) ? bioData.links : [];
+  const validLinks = rawLinks.filter(l => (l.url && l.url.trim()) || (l.title && l.title.trim()));
+  validLinks.forEach((l, idx) => {
+    const inlineCustom = splitInlineImage(l.customIcon?.trim());
+    if (inlineCustom) {
+      const param = `&l${inlineCustom.code}${idx}=${inlineCustom.payload}`;
+      if (fullUrl.length + param.length <= MAX_QR_URL_LEN) {
+        fullUrl += param;
+      }
+    }
+  });
+
+  return fullUrl;
 };

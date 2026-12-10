@@ -89,7 +89,11 @@ export default async function uploadHandler(req, res) {
 
     const upstream = await fetch('https://catbox.moe/user/api.php', {
       method: 'POST',
-      body: formData
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; QRGenerator/1.0)'
+      },
+      body: formData,
+      signal: AbortSignal.timeout(4500)
     });
 
     const text = (await upstream.text()).trim();

@@ -9,7 +9,7 @@ import {
 import { SOCIAL_PRESETS, SocialIcon, SafeAvatar } from './components/SocialIcons';
 import { BioMobilePreview } from './components/BioMobilePreview';
 import { BioLandingView } from './components/BioLandingView';
-import { compressImage, compressInlineFallback, uploadImageToCloud, decodeBioData, generateBioUrl } from './utils/bioHelper';
+import { compressImage, compressInlineFallback, uploadImageToCloud, decodeBioFromSearch, generateBioUrl } from './utils/bioHelper';
 
 // Banner Color Theme Presets
 const BANNER_COLOR_PRESETS = [
@@ -98,11 +98,7 @@ function App() {
   // Check if opened via QR scan or direct link (?bio=...)
   const [standaloneBio, setStandaloneBio] = useState(() => {
     if (typeof window !== 'undefined') {
-      const urlParams = new URLSearchParams(window.location.search);
-      const bioParam = urlParams.get('bio');
-      if (bioParam) {
-        return decodeBioData(bioParam);
-      }
+      return decodeBioFromSearch(window.location.search);
     }
     return null;
   });
@@ -262,15 +258,20 @@ function App() {
     const targetId = bioLinks[index]?.id;
     setUploadingLinkId(targetId || index);
     try {
-      const previewUrl = await compressImage(file, 180, 0.85, 'image/png');
-      if (previewUrl) {
+      const [previewUrl, compactInline] = await Promise.all([
+        compressImage(file, 180, 0.85, 'image/png'),
+        compressInlineFallback(file, 950)
+      ]);
+      const immediateIcon = compactInline || previewUrl;
+      if (immediateIcon) {
         setBioLinks(prev => prev.map((item, idx) =>
           (targetId ? item.id === targetId : idx === index)
-            ? { ...item, icon: 'custom', customIcon: previewUrl }
+            ? { ...item, icon: 'custom', customIcon: immediateIcon }
             : item
         ));
-        showToast('Uploading custom logo for mobile QR sharing...');
+      }
 
+      if (previewUrl) {
         const cloudUrl = await uploadImageToCloud(previewUrl, file.name);
         if (cloudUrl) {
           setBioLinks(prev => prev.map((item, idx) =>
@@ -278,19 +279,9 @@ function App() {
               ? { ...item, icon: 'custom', customIcon: cloudUrl }
               : item
           ));
-          showToast('Custom logo ready for all devices!');
-        } else {
-          const compactFallback = await compressInlineFallback(file);
-          if (compactFallback) {
-            setBioLinks(prev => prev.map((item, idx) =>
-              (targetId ? item.id === targetId : idx === index)
-                ? { ...item, icon: 'custom', customIcon: compactFallback }
-                : item
-            ));
-            showToast('Custom logo optimized for QR sharing!');
-          } else {
-            showToast('Cloud upload unavailable; image is local preview only.');
-          }
+          showToast('Custom logo uploaded & ready for all devices!');
+        } else if (compactInline) {
+          showToast('Custom logo ready for mobile QR scanning!');
         }
       }
     } catch (err) {
@@ -324,23 +315,22 @@ function App() {
     if (!file) return;
     setUploadingAvatar(true);
     try {
-      const previewUrl = await compressImage(file, 180, 0.85, 'image/png');
-      if (previewUrl) {
-        setBioAvatar(previewUrl);
-        showToast('Uploading profile image for mobile QR sharing...');
+      const [previewUrl, compactInline] = await Promise.all([
+        compressImage(file, 180, 0.85, 'image/png'),
+        compressInlineFallback(file, 1300)
+      ]);
+      const immediateAvatar = compactInline || previewUrl;
+      if (immediateAvatar) {
+        setBioAvatar(immediateAvatar);
+      }
 
+      if (previewUrl) {
         const cloudUrl = await uploadImageToCloud(previewUrl, file.name);
         if (cloudUrl) {
           setBioAvatar(cloudUrl);
-          showToast('Profile image ready for all devices!');
-        } else {
-          const compactFallback = await compressInlineFallback(file);
-          if (compactFallback) {
-            setBioAvatar(compactFallback);
-            showToast('Profile image optimized for QR sharing!');
-          } else {
-            showToast('Cloud upload unavailable; image is local preview only.');
-          }
+          showToast('Profile image uploaded & ready for all devices!');
+        } else if (compactInline) {
+          showToast('Profile image ready for mobile QR scanning!');
         }
       }
     } catch (err) {
@@ -350,6 +340,28 @@ function App() {
       setUploadingAvatar(false);
     }
   };
+
+  // Auto-optimize any oversized local data:image stored from earlier versions so it fits inside QR scans
+  useEffect(() => {
+    if (bioAvatar && bioAvatar.startsWith('data:') && bioAvatar.length > 1450) {
+      compressInlineFallback(bioAvatar, 1300).then((compact) => {
+        if (compact && compact !== bioAvatar && compact.length < bioAvatar.length) {
+          setBioAvatar(compact);
+        }
+      }).catch(() => {});
+    }
+  }, [bioAvatar]);
+
+  useEffect(() => {
+    const oversized = bioLinks.find(l => l.customIcon && l.customIcon.startsWith('data:') && l.customIcon.length > 1200);
+    if (oversized) {
+      compressInlineFallback(oversized.customIcon, 950).then((compact) => {
+        if (compact && compact !== oversized.customIcon && compact.length < oversized.customIcon.length) {
+          setBioLinks(prev => prev.map(l => l.id === oversized.id ? { ...l, customIcon: compact } : l));
+        }
+      }).catch(() => {});
+    }
+  }, [bioLinks]);
 
   const handleResetAvatar = () => {
     setBioAvatar('');
@@ -527,10 +539,10 @@ function App() {
 
     try {
       let qrData = (data && data.trim() !== '') ? data : ' ';
-      // Guard against QRCode overflow limit (~2200 chars in binary mode)
-      if (qrData.length > 2000) {
+      // Guard against QRCode overflow limit (~2300 chars in binary mode)
+      if (qrData.length > 2300) {
         console.warn('QR code payload length is too large:', qrData.length);
-        qrData = qrData.substring(0, 2000);
+        qrData = qrData.substring(0, 2300);
       }
 
       qrInstanceRef.current = new QRCodeStyling({
