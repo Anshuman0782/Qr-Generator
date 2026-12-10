@@ -58,6 +58,10 @@ const loadSavedState = () => {
     if (!parsed.errorCorrectionLevel || parsed.errorCorrectionLevel === 'Q') {
       parsed.errorCorrectionLevel = 'L';
     }
+    // Migrate older saved states so "My Links" is pre-filled and directly editable
+    if (!parsed.bioHeadingV2 && !parsed.bioTitle) {
+      parsed.bioTitle = 'My Links';
+    }
     // Sanitize scanBaseUrl
     if (parsed.scanBaseUrl && typeof parsed.scanBaseUrl === 'string') {
       if (parsed.scanBaseUrl.includes('localhost') || parsed.scanBaseUrl.includes('127.0.0.1')) {
@@ -65,7 +69,7 @@ const loadSavedState = () => {
       }
     }
     // Clear any reference to Baldwin
-    if (parsed.bioTitle === 'Baldwinsociety') parsed.bioTitle = '';
+    if (parsed.bioTitle === 'Baldwinsociety') parsed.bioTitle = 'My Links';
     if (parsed.bioSubtitle === 'Find me on') parsed.bioSubtitle = '';
     if (Array.isArray(parsed.bioLinks)) {
       parsed.bioLinks = parsed.bioLinks.map(l => ({
@@ -115,7 +119,7 @@ function App() {
   const [data, setData] = useState(savedState.data || '');
 
   // Multi-Link (Bio Links) States - clean generic defaults
-  const [bioTitle, setBioTitle] = useState(savedState.bioTitle !== undefined ? savedState.bioTitle : '');
+  const [bioTitle, setBioTitle] = useState(savedState.bioTitle !== undefined ? savedState.bioTitle : 'My Links');
   const [bioSubtitle, setBioSubtitle] = useState(savedState.bioSubtitle !== undefined ? savedState.bioSubtitle : '');
   const [bioBannerColor, setBioBannerColor] = useState(savedState.bioBannerColor || '#3866d1');
   const [bioAvatar, setBioAvatar] = useState(savedState.bioAvatar || '');
@@ -343,7 +347,7 @@ function App() {
       setWaPhone('');
       setWaMessage('');
 
-      setBioTitle('');
+      setBioTitle('My Links');
       setBioSubtitle('');
       setBioBannerColor('#3866d1');
       setBioAvatar('');
@@ -390,7 +394,8 @@ function App() {
       eyeSquareType, eyeSquareColor, eyeDotType, eyeDotColor,
       logoPreset, customLogoUrl, logoSize, logoMargin,
       errorCorrectionLevel, downloadFormat, qrName,
-      bioTitle, bioSubtitle, bioBannerColor, bioAvatar, bioLinks, previewMode, scanBaseUrl
+      bioTitle, bioSubtitle, bioBannerColor, bioAvatar, bioLinks, previewMode, scanBaseUrl,
+      bioHeadingV2: true
     };
     try {
       localStorage.setItem('qrcadia_state', JSON.stringify(stateToSave));
@@ -1025,12 +1030,12 @@ function App() {
                   {/* Profile Basic Info */}
                   <div className="customizer-grid">
                     <div className="input-group">
-                      <label className="input-label" htmlFor="bio-title-input">Profile Title / Name</label>
+                      <label className="input-label" htmlFor="bio-title-input">Page Heading (Edit "My Links")</label>
                       <input 
                         id="bio-title-input"
                         type="text" 
                         className="input-control" 
-                        placeholder="e.g. My Brand / Alex Morgan"
+                        placeholder="My Links (leave blank to hide)"
                         value={bioTitle}
                         onChange={(e) => setBioTitle(e.target.value)}
                       />
@@ -2142,7 +2147,6 @@ function App() {
           <span>{toast.message}</span>
         </div>
       )}
-      
 
       {/* Footer Section */}
       <footer>

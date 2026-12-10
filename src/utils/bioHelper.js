@@ -73,8 +73,9 @@ export const encodeBioData = (data) => {
   if (!data) return '';
   try {
     const compact = {};
-    if (data.title && data.title.trim()) {
-      compact.t = data.title.trim();
+    const trimmedTitle = typeof data.title === 'string' ? data.title.trim() : 'My Links';
+    if (trimmedTitle !== 'My Links') {
+      compact.t = trimmedTitle;
     }
     if (data.subtitle && data.subtitle.trim()) {
       compact.s = data.subtitle.trim();
@@ -149,7 +150,7 @@ export const decodeBioData = (encodedStr) => {
 
     if (compact.t !== undefined || compact.l !== undefined || compact.b !== undefined || compact.s !== undefined) {
       return {
-        title: compact.t || '',
+        title: Object.prototype.hasOwnProperty.call(compact, 't') ? compact.t : 'My Links',
         subtitle: compact.s || '',
         bannerColor: compact.b || '#3866d1',
         avatar: compact.a || '',

@@ -65,7 +65,7 @@ export const BioMobilePreview = ({ bioData, isInteractive = false }) => {
             </div>
 
             {/* Profile Title */}
-            <h1 className="bio-title">{title || 'My Links'}</h1>
+            {title && <h1 className="bio-title">{title}</h1>}
 
             {/* Subtitle / Section Heading */}
             {subtitle && <p className="bio-subtitle">{subtitle}</p>}

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { SocialIcon, SafeAvatar } from './SocialIcons';
-import { ArrowRight, Share2, Check, QrCode, Sparkles } from 'lucide-react';
+import { ArrowRight, Share2, Check, QrCode } from 'lucide-react';
 
 export const BioLandingView = ({ bioData, onBackToGenerator }) => {
   const [copied, setCopied] = useState(false);
@@ -19,7 +19,7 @@ export const BioLandingView = ({ bioData, onBackToGenerator }) => {
       try {
         await navigator.share({
           title: title || 'Links',
-          text: `Check out ${title}'s links!`,
+          text: title ? `Check out ${title}'s links!` : 'Check out these links!',
           url: url
         });
         return;
@@ -90,7 +90,7 @@ export const BioLandingView = ({ bioData, onBackToGenerator }) => {
           </div>
 
           {/* Profile Name */}
-          <h1 className="bio-landing-title">{title || 'My Links'}</h1>
+          {title && <h1 className="bio-landing-title">{title}</h1>}
 
           {/* Section heading / subtitle */}
           {subtitle && (
@@ -129,17 +129,6 @@ export const BioLandingView = ({ bioData, onBackToGenerator }) => {
             ) : (
               <p className="bio-landing-empty">No links available</p>
             )}
-          </div>
-
-          {/* Bottom Call to Action for visitors */}
-          <div className="bio-landing-cta">
-            <div className="bio-landing-cta-content">
-              <Sparkles size={16} className="bio-cta-icon" />
-              <span>Want your own Multi-Link QR Code?</span>
-            </div>
-            <button onClick={onBackToGenerator} className="bio-landing-cta-btn">
-              Create Free QR Code
-            </button>
           </div>
         </div>
       </div>
