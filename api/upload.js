@@ -1,6 +1,9 @@
 // Serverless / Vite middleware handler for permanent HD image hosting
-// Primary: api.pixhost.to (works reliably from Vercel AWS & localhost); Fallback: catbox.moe
+// Priority 1: Cloudinary (permanent CDN, when CLOUDINARY_* env vars are set)
+// Priority 2: api.pixhost.to (zero-config fallback)
+// Priority 3: catbox.moe (secondary fallback)
 
+import { createHash } from 'node:crypto';
 import { sendJson, readJsonBody } from './_utils.js';
 
 const MIME_TO_EXT = {
@@ -10,6 +13,51 @@ const MIME_TO_EXT = {
   'image/webp': 'webp',
   'image/gif': 'gif'
 };
+
+async function uploadToCloudinary(dataUrl) {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME;
+  if (!cloudName) return null;
+
+  const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET || process.env.VITE_CLOUDINARY_UPLOAD_PRESET;
+  const apiKey = process.env.CLOUDINARY_API_KEY;
+  const apiSecret = process.env.CLOUDINARY_API_SECRET;
+
+  const formData = new FormData();
+  formData.append('file', dataUrl);
+
+  if (apiKey && apiSecret) {
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const folder = 'qr-links';
+    const toSign = `folder=${folder}&timestamp=${timestamp}${apiSecret}`;
+    const signature = createHash('sha1').update(toSign).digest('hex');
+
+    formData.append('api_key', apiKey);
+    formData.append('timestamp', timestamp);
+    formData.append('folder', folder);
+    formData.append('signature', signature);
+  } else if (uploadPreset) {
+    formData.append('upload_preset', uploadPreset);
+  } else {
+    return null;
+  }
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
+    method: 'POST',
+    body: formData,
+    signal: AbortSignal.timeout(7000)
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Cloudinary HTTP ${res.status}: ${errText}`);
+  }
+
+  const data = await res.json();
+  if (data?.secure_url && typeof data.secure_url === 'string') {
+    return data.secure_url;
+  }
+  throw new Error('Cloudinary missing secure_url');
+}
 
 async function uploadToPixhost(bytes, mimeType, fileName) {
   const formData = new FormData();
@@ -90,6 +138,17 @@ export default async function uploadHandler(req, res) {
       return;
     }
 
+    // 1. Try Cloudinary first if configured
+    try {
+      const cloudinaryUrl = await uploadToCloudinary(dataUrl);
+      if (cloudinaryUrl) {
+        sendJson(res, 200, { url: cloudinaryUrl, provider: 'cloudinary' });
+        return;
+      }
+    } catch {
+      // Fall through to free zero-config hosts
+    }
+
     const mimeType = match[1].toLowerCase();
     const ext = MIME_TO_EXT[mimeType] || 'png';
     const base64Data = match[2];
@@ -102,16 +161,18 @@ export default async function uploadHandler(req, res) {
 
     const fileName = `a.${ext}`;
 
+    // 2. Try Pixhost
     try {
       const url = await uploadToPixhost(bytes, mimeType, fileName);
-      sendJson(res, 200, { url });
+      sendJson(res, 200, { url, provider: 'pixhost' });
       return;
     } catch {
-      // Fallback to catbox.moe
+      // Fall through to catbox
     }
 
+    // 3. Fallback to Catbox
     const fallbackUrl = await uploadToCatbox(bytes, mimeType, fileName);
-    sendJson(res, 200, { url: fallbackUrl });
+    sendJson(res, 200, { url: fallbackUrl, provider: 'catbox' });
   } catch (err) {
     sendJson(res, 502, { error: err?.message || 'Upload failed' });
   }

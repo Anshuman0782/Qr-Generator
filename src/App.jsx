@@ -9,7 +9,7 @@ import {
 import { SOCIAL_PRESETS, SocialIcon, SafeAvatar } from './components/SocialIcons';
 import { BioMobilePreview } from './components/BioMobilePreview';
 import { BioLandingView } from './components/BioLandingView';
-import { compressImage, compressInlineFallback, uploadImageToCloud, getCachedShortUrl, shortenBioUrl, decodeBioFromSearch, generateBioUrl } from './utils/bioHelper';
+import { compressImage, compressInlineFallback, uploadImageToCloud, decodeBioFromSearch, generateBioUrl } from './utils/bioHelper';
 
 // Banner Color Theme Presets
 const BANNER_COLOR_PRESETS = [
@@ -602,9 +602,6 @@ function App() {
 
   // Sync Input changes with main Data state depending on Active Tab
   useEffect(() => {
-    let cancelled = false;
-    let shortenTimer = null;
-
     switch (activeTab) {
       case 'multi-link': {
         const fullBioUrl = generateBioUrl({
@@ -614,22 +611,7 @@ function App() {
           avatar: bioAvatar,
           links: bioLinks
         }, scanBaseUrl);
-
-        const cachedShort = getCachedShortUrl(fullBioUrl);
-        if (cachedShort) {
-          setData(cachedShort);
-        } else {
-          setData(fullBioUrl);
-          if (!uploadingAvatar && !uploadingLinkId && fullBioUrl && fullBioUrl.length > 120) {
-            shortenTimer = setTimeout(() => {
-              shortenBioUrl(fullBioUrl).then((shortUrl) => {
-                if (!cancelled && shortUrl) {
-                  setData(shortUrl);
-                }
-              });
-            }, 650);
-          }
-        }
+        setData(fullBioUrl);
         break;
       }
       case 'link':
@@ -699,18 +681,12 @@ function App() {
       default:
         setData(' ');
     }
-
-    return () => {
-      cancelled = true;
-      if (shortenTimer) clearTimeout(shortenTimer);
-    };
   }, [
     activeTab, url, text, uploadedUrl, fileUrlType, wifiSsid, wifiPassword,
     wifiSecurity, wifiHidden, contactName, contactPhone, contactEmail,
     contactOrg, contactTitle, contactUrl, commType, emailTo, emailSubject,
     emailBody, smsPhone, smsMessage, waPhone, waMessage,
-    bioTitle, bioSubtitle, bioBannerColor, bioAvatar, bioLinks, scanBaseUrl,
-    uploadingAvatar, uploadingLinkId
+    bioTitle, bioSubtitle, bioBannerColor, bioAvatar, bioLinks, scanBaseUrl
   ]);
 
   // File Upload to tmpfiles.org

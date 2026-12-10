@@ -86,7 +86,7 @@ export const compressInlineFallback = async (fileOrDataUrl, maxDataUrlLen = 1350
   return smallest;
 };
 
-// Uploads HD image through same-origin /api/upload (pixhost.to primary, catbox.moe fallback)
+// Uploads HD image via Cloudinary (if configured) or /api/upload (Cloudinary -> pixhost -> catbox)
 export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.webp') => {
   if (!fileOrDataUrl) return null;
   const controller = new AbortController();
@@ -97,6 +97,28 @@ export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.webp') 
       : await compressImage(fileOrDataUrl, 400, 0.9, 'image/webp');
 
     if (!dataUrl) return null;
+
+    // Optional direct client-side unsigned Cloudinary upload when VITE_CLOUDINARY_* env vars are present
+    const clientCloud = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_CLOUDINARY_CLOUD_NAME : '';
+    const clientPreset = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_CLOUDINARY_UPLOAD_PRESET : '';
+    if (clientCloud && clientPreset) {
+      try {
+        const fd = new FormData();
+        fd.append('file', dataUrl);
+        fd.append('upload_preset', clientPreset);
+        const clRes = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(clientCloud)}/image/upload`, {
+          method: 'POST',
+          body: fd,
+          signal: controller.signal
+        });
+        if (clRes.ok) {
+          const clData = await clRes.json();
+          if (clData?.secure_url) return clData.secure_url;
+        }
+      } catch {
+        // Fall back to /api/upload
+      }
+    }
 
     const response = await fetch('/api/upload', {
       method: 'POST',
@@ -117,64 +139,6 @@ export const uploadImageToCloud = async (fileOrDataUrl, filename = 'logo.webp') 
   return null;
 };
 
-const shortUrlMemoryCache = new Map();
-
-export const getCachedShortUrl = (longUrl) => {
-  if (!longUrl) return '';
-  if (shortUrlMemoryCache.has(longUrl)) return shortUrlMemoryCache.get(longUrl);
-  try {
-    const raw = localStorage.getItem('qrcadia_short_urls');
-    if (raw) {
-      const map = JSON.parse(raw);
-      if (map && typeof map[longUrl] === 'string') {
-        shortUrlMemoryCache.set(longUrl, map[longUrl]);
-        return map[longUrl];
-      }
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return '';
-};
-
-export const shortenBioUrl = async (longUrl) => {
-  if (!longUrl) return null;
-  const cached = getCachedShortUrl(longUrl);
-  if (cached) return cached;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  try {
-    const res = await fetch('/api/shorten', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: longUrl }),
-      signal: controller.signal
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data?.shortUrl && typeof data.shortUrl === 'string' && data.shortUrl.startsWith('https://')) {
-      shortUrlMemoryCache.set(longUrl, data.shortUrl);
-      try {
-        const raw = localStorage.getItem('qrcadia_short_urls');
-        const map = raw ? JSON.parse(raw) : {};
-        const keys = Object.keys(map);
-        if (keys.length > 25) delete map[keys[0]];
-        map[longUrl] = data.shortUrl;
-        localStorage.setItem('qrcadia_short_urls', JSON.stringify(map));
-      } catch {
-        // Ignore storage errors
-      }
-      return data.shortUrl;
-    }
-  } catch {
-    // Ignore shortening error
-  } finally {
-    clearTimeout(timer);
-  }
-  return null;
-};
-
 const stripProtocol = (url) => {
   if (!url) return '';
   return url.replace(/^https?:\/\//i, '');
@@ -188,6 +152,8 @@ const restoreProtocol = (url) => {
 
 const stripImageUrl = (url) => {
   if (!url) return '';
+  const cl = url.match(/^https:\/\/res\.cloudinary\.com\/([^/]+)\/image\/upload\/(.+)$/i);
+  if (cl) return `cl:${cl[1]}/${cl[2]}`;
   const ph = url.match(/^https:\/\/img(\d+)\.pixhost\.to\/images\/(.+)$/i);
   if (ph) return `ph:${ph[1]}/${ph[2]}`;
   const cb = url.match(/^https:\/\/files\.catbox\.moe\/(.+)$/i);
@@ -197,6 +163,13 @@ const stripImageUrl = (url) => {
 
 const restoreImageUrl = (val) => {
   if (!val) return '';
+  if (val.startsWith('cl:')) {
+    const rest = val.slice(3);
+    const slashIdx = rest.indexOf('/');
+    if (slashIdx > 0) {
+      return `https://res.cloudinary.com/${rest.slice(0, slashIdx)}/image/upload/${rest.slice(slashIdx + 1)}`;
+    }
+  }
   if (val.startsWith('ph:')) {
     const rest = val.slice(3);
     const slashIdx = rest.indexOf('/');
