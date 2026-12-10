@@ -9,7 +9,7 @@ import {
 import { SOCIAL_PRESETS, SocialIcon, SafeAvatar } from './components/SocialIcons';
 import { BioMobilePreview } from './components/BioMobilePreview';
 import { BioLandingView } from './components/BioLandingView';
-import { compressImage, decodeBioData, generateBioUrl } from './utils/bioHelper';
+import { compressImage, compressInlineFallback, uploadImageToCloud, decodeBioData, generateBioUrl } from './utils/bioHelper';
 
 // Banner Color Theme Presets
 const BANNER_COLOR_PRESETS = [
@@ -125,6 +125,8 @@ function App() {
   const [bioAvatar, setBioAvatar] = useState(savedState.bioAvatar || '');
   const [bioLinks, setBioLinks] = useState(savedState.bioLinks || DEFAULT_BIO_LINKS);
   const [previewMode, setPreviewMode] = useState(savedState.previewMode || 'mockup');
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [uploadingLinkId, setUploadingLinkId] = useState(null);
   const [scanBaseUrl, setScanBaseUrl] = useState(() => {
     if (savedState.scanBaseUrl && typeof savedState.scanBaseUrl === 'string' && !savedState.scanBaseUrl.includes('localhost') && !savedState.scanBaseUrl.includes('127.0.0.1')) {
       return savedState.scanBaseUrl;
@@ -257,23 +259,45 @@ function App() {
 
   const handleCustomLogoForLink = async (index, file) => {
     if (!file) return;
+    const targetId = bioLinks[index]?.id;
+    setUploadingLinkId(targetId || index);
     try {
-      const compressed = await compressImage(file, 64, 0.7);
-      if (compressed) {
-        setBioLinks(prev => {
-          const updated = [...prev];
-          updated[index] = {
-            ...updated[index],
-            icon: 'custom',
-            customIcon: compressed
-          };
-          return updated;
-        });
-        showToast('Custom logo applied to link!');
+      const previewUrl = await compressImage(file, 180, 0.85, 'image/png');
+      if (previewUrl) {
+        setBioLinks(prev => prev.map((item, idx) =>
+          (targetId ? item.id === targetId : idx === index)
+            ? { ...item, icon: 'custom', customIcon: previewUrl }
+            : item
+        ));
+        showToast('Uploading custom logo for mobile QR sharing...');
+
+        const cloudUrl = await uploadImageToCloud(previewUrl, file.name);
+        if (cloudUrl) {
+          setBioLinks(prev => prev.map((item, idx) =>
+            (targetId ? item.id === targetId : idx === index)
+              ? { ...item, icon: 'custom', customIcon: cloudUrl }
+              : item
+          ));
+          showToast('Custom logo ready for all devices!');
+        } else {
+          const compactFallback = await compressInlineFallback(file);
+          if (compactFallback) {
+            setBioLinks(prev => prev.map((item, idx) =>
+              (targetId ? item.id === targetId : idx === index)
+                ? { ...item, icon: 'custom', customIcon: compactFallback }
+                : item
+            ));
+            showToast('Custom logo optimized for QR sharing!');
+          } else {
+            showToast('Cloud upload unavailable; image is local preview only.');
+          }
+        }
       }
     } catch (err) {
       console.error(err);
       showToast('Failed to load image.');
+    } finally {
+      setUploadingLinkId(null);
     }
   };
 
@@ -296,16 +320,34 @@ function App() {
 
   const handleAvatarUpload = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    setUploadingAvatar(true);
     try {
-      const compressed = await compressImage(file, 80, 0.7);
-      if (compressed) {
-        setBioAvatar(compressed);
-        showToast('Profile image updated!');
+      const previewUrl = await compressImage(file, 180, 0.85, 'image/png');
+      if (previewUrl) {
+        setBioAvatar(previewUrl);
+        showToast('Uploading profile image for mobile QR sharing...');
+
+        const cloudUrl = await uploadImageToCloud(previewUrl, file.name);
+        if (cloudUrl) {
+          setBioAvatar(cloudUrl);
+          showToast('Profile image ready for all devices!');
+        } else {
+          const compactFallback = await compressInlineFallback(file);
+          if (compactFallback) {
+            setBioAvatar(compactFallback);
+            showToast('Profile image optimized for QR sharing!');
+          } else {
+            showToast('Cloud upload unavailable; image is local preview only.');
+          }
+        }
       }
     } catch (err) {
       console.error(err);
       showToast('Failed to upload image.');
+    } finally {
+      setUploadingAvatar(false);
     }
   };
 
@@ -1124,7 +1166,7 @@ function App() {
                               onChange={handleAvatarUpload} 
                               accept="image/*"
                             />
-                            <Plus size={14} /> Upload Profile Image
+                            <Plus size={14} /> {uploadingAvatar ? 'Uploading...' : 'Upload Profile Image'}
                           </label>
                           {bioAvatar && (
                             <button 
@@ -1138,7 +1180,11 @@ function App() {
                             </button>
                           )}
                         </div>
-                        <span className="upload-hint">Upload any profile photo or logo. Auto-optimized for QR codes.</span>
+                        <span className="upload-hint">
+                          {uploadingAvatar
+                            ? 'Uploading image so it opens on all scanned devices...'
+                            : 'Upload any profile photo or logo. Synced for mobile QR scanning.'}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -1256,13 +1302,19 @@ function App() {
                                   <input 
                                     type="file" 
                                     style={{ display: 'none' }} 
-                                    onChange={(e) => handleCustomLogoForLink(index, e.target.files?.[0])} 
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = '';
+                                      handleCustomLogoForLink(index, f);
+                                    }} 
                                     accept="image/*"
                                   />
-                                  <Plus size={14} /> {link.customIcon ? 'Change Logo Image' : 'Import Any Logo Image'}
+                                  <Plus size={14} /> {uploadingLinkId === (link.id || index) ? 'Uploading...' : (link.customIcon ? 'Change Logo Image' : 'Import Any Logo Image')}
                                 </label>
                                 <span className="upload-hint" style={{ display: 'block', marginTop: '0.2rem' }}>
-                                  Supports PNG, JPG, SVG, WebP
+                                  {uploadingLinkId === (link.id || index)
+                                    ? 'Uploading logo so it shows on scanned phones...'
+                                    : 'Supports PNG, JPG, SVG, WebP'}
                                 </span>
                               </div>
                             </div>
