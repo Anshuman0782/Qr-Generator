@@ -187,7 +187,7 @@ function App() {
   // Logo Customization
   const [logoPreset, setLogoPreset] = useState(savedState.logoPreset || 'none');
   const [customLogoUrl, setCustomLogoUrl] = useState(savedState.customLogoUrl || '');
-  const [logoSize, setLogoSize] = useState(savedState.logoSize !== undefined ? savedState.logoSize : 0.25);
+  const [logoSize, setLogoSize] = useState(savedState.logoSize !== undefined ? savedState.logoSize : 0.5);
   const [logoMargin, setLogoMargin] = useState(savedState.logoMargin !== undefined ? savedState.logoMargin : 4);
 
   // Settings
@@ -433,7 +433,7 @@ function App() {
       setEyeDotColor('#000000');
       setLogoPreset('none');
       setCustomLogoUrl('');
-      setLogoSize(0.4);
+      setLogoSize(0.5);
       setLogoMargin(4);
       setErrorCorrectionLevel('L');
       setScanBaseUrl('https://qr-generator0782.vercel.app');
@@ -558,6 +558,18 @@ function App() {
         qrData = qrData.substring(0, 2300);
       }
 
+      // Auto-upgrade effective error correction when a middle logo is shown so large logos still scan cleanly
+      let effectiveEc = errorCorrectionLevel;
+      if (logoUrl) {
+        if (logoSize >= 0.65) {
+          effectiveEc = 'H';
+        } else if (logoSize >= 0.35 && (effectiveEc === 'L' || effectiveEc === 'M')) {
+          effectiveEc = 'Q';
+        } else if (effectiveEc === 'L') {
+          effectiveEc = 'M';
+        }
+      }
+
       qrInstanceRef.current = new QRCodeStyling({
         width: 280,
         height: 280,
@@ -577,12 +589,13 @@ function App() {
         },
         image: logoUrl,
         qrOptions: {
-          errorCorrectionLevel: errorCorrectionLevel,
+          errorCorrectionLevel: effectiveEc,
         },
         imageOptions: {
           crossOrigin: 'anonymous',
           margin: logoMargin,
-          imageSizeFactor: logoSize,
+          imageSize: logoSize,
+          hideBackgroundDots: true,
         }
       });
 
@@ -756,6 +769,7 @@ function App() {
   // Custom Logo Upload
   const handleLogoUpload = (e) => {
     const selectedLogo = e.target.files?.[0];
+    e.target.value = '';
     if (!selectedLogo) return;
 
     const reader = new FileReader();
@@ -763,6 +777,7 @@ function App() {
       if (event.target?.result) {
         setCustomLogoUrl(event.target.result.toString());
         setLogoPreset('custom');
+        setLogoSize(prev => (prev < 0.45 ? 0.6 : prev));
         showToast('Custom logo applied!');
       }
     };
@@ -2037,34 +2052,63 @@ function App() {
               </div>
 
               {logoPreset !== 'none' && (
-                <div className="customizer-grid mt-4">
-                  <div className="input-group">
-                    <label className="input-label" htmlFor="logo-size">Logo Scale Size ({Math.round(logoSize * 100)}%)</label>
-                    <input 
-                      id="logo-size"
-                      type="range" 
-                      min="0.1" 
-                      max="0.4" 
-                      step="0.05"
-                      className="input-control"
-                      style={{ padding: '0', cursor: 'pointer' }}
-                      value={logoSize}
-                      onChange={(e) => setLogoSize(parseFloat(e.target.value))}
-                    />
+                <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                  <div>
+                    <span className="input-label" style={{ display: 'block', marginBottom: '0.4rem' }}>
+                      Quick Logo Size
+                    </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                      {[
+                        { label: 'Small', value: 0.25 },
+                        { label: 'Medium', value: 0.5 },
+                        { label: 'Large', value: 0.75 },
+                        { label: 'Extra Large', value: 1.0 }
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          className={`tab-btn ${Math.abs(logoSize - opt.value) < 0.03 ? 'active' : ''}`}
+                          style={{ fontSize: '0.78rem', padding: '0.35rem 0.7rem' }}
+                          onClick={() => setLogoSize(opt.value)}
+                        >
+                          {opt.label} ({Math.round(opt.value * 100)}%)
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="input-group">
-                    <label className="input-label" htmlFor="logo-margin">Logo Safety Margin ({logoMargin}px)</label>
-                    <input 
-                      id="logo-margin"
-                      type="range" 
-                      min="0" 
-                      max="20" 
-                      className="input-control"
-                      style={{ padding: '0', cursor: 'pointer' }}
-                      value={logoMargin}
-                      onChange={(e) => setLogoMargin(parseInt(e.target.value))}
-                    />
+
+                  <div className="customizer-grid">
+                    <div className="input-group">
+                      <label className="input-label" htmlFor="logo-size">Logo Scale Size ({Math.round(logoSize * 100)}%)</label>
+                      <input 
+                        id="logo-size"
+                        type="range" 
+                        min="0.1" 
+                        max="1.0" 
+                        step="0.05"
+                        className="input-control"
+                        style={{ padding: '0', cursor: 'pointer' }}
+                        value={logoSize}
+                        onChange={(e) => setLogoSize(parseFloat(e.target.value))}
+                      />
+                    </div>
+                    <div className="input-group">
+                      <label className="input-label" htmlFor="logo-margin">Logo Safety Margin ({logoMargin}px)</label>
+                      <input 
+                        id="logo-margin"
+                        type="range" 
+                        min="0" 
+                        max="20" 
+                        className="input-control"
+                        style={{ padding: '0', cursor: 'pointer' }}
+                        value={logoMargin}
+                        onChange={(e) => setLogoMargin(parseInt(e.target.value))}
+                      />
+                    </div>
                   </div>
+                  <span className="upload-hint">
+                    QR durability auto-adjusts for larger center logos so phones always scan cleanly. Tip: reduce Safety Margin to 0–2px to make the logo fill more space.
+                  </span>
                 </div>
               )}
             </div>
